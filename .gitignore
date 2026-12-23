@@ -1,0 +1,12 @@
+output/*.rds
+output/*.png
+output/*.csv
+.Rhistory
+.RData
+.Rproj.user/
+Rplots.pdf
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.out

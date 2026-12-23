@@ -1,0 +1,174 @@
+---
+title: "Predicting recurrence-free survival in node-positive breast cancer"
+subtitle: "Development in Rotterdam, external validation in GBSG"
+author: "Vasantha Eswar"
+date: today
+format:
+  typst:
+    margin: {x: 2cm, y: 2cm}
+    fontsize: 10pt
+execute: {echo: false, warning: false, message: false}
+---
+
+```{r}
+source("R/00_setup.R")
+o <- lapply(setNames(nm = c("describe","table1","km","cox_tables","diagnostics","validation","sensitivity","competing","rmst_dca","cox_timevarying")), load_out)
+f <- function(x, d = 2) formatC(unname(x), format = "f", digits = d)
+pc <- function(x, d = 1) paste0(f(100 * x, d), "%")
+ci <- function(t, term, d = 2) { r <- if ("term" %in% names(t)) t[t$term == term, ] else t[term, ]; paste0(f(r$hr, d), " (", f(r$lo, d), "–", f(r$hi, d), ")") }
+pv <- function(p) ifelse(p < 0.001, "< 0.001", f(p, 3))
+D <- o$describe; dg <- o$diagnostics; v <- o$validation; fin <- dg$final_hr
+brier <- function(z) setNames(z$brier$Brier, z$brier$model)
+```
+
+# Introduction
+
+Many patients with node-positive breast cancer have a recurrence or die within a few years of surgery. A prognostic model estimates that risk for an individual, but it is only useful if it holds up in patients who played no part in building it. We developed a Cox model for 5-year recurrence-free survival (RFS) in the observational Rotterdam cohort and tested it, unchanged, in the GBSG trial cohort. The aim is prognosis. No estimate here is a causal treatment effect.
+
+# Methods
+
+**Cohorts.** Both ship with the R `survival` package. GBSG includes only node-positive patients, so development was restricted to node-positive Rotterdam patients.
+
+**Outcome.** Time from surgery to the first of recurrence or death from any cause (days / 365.25). Patients without an event were censored at last follow-up. `r D$late_np` node-positive Rotterdam patients died without recorded recurrence after recurrence follow-up had ended; they were counted as events at death, and censored earlier in a sensitivity analysis.
+
+**Predictors (pre-specified, none removed).** Age, menopausal status, tumor size (≤20, >20–50, >50 mm), grade (3 vs 1–2), log2 positive nodes, log2(PgR + 1), log2(ER + 1) and hormonal therapy. Neither cohort had missing values in the source data; GBSG is distributed as complete cases.
+
+**Modelling.** Linearity was tested against 4-knot restricted cubic splines (likelihood ratio test, α = 0.01). Proportional hazards (PH) was tested with `cox.zph`. The pre-specified response to a global failure was to censor at 5 years, then, if PH still failed, to add a model split at 2 years and a restricted mean survival time (RMST) summary. Influence was assessed with dfbetas, and optimism with 500 bootstrap resamples.
+
+**Validation.** Coefficients, knots and the 5-year baseline cumulative hazard were frozen. We assessed Harrell's C-index, calibration slope, observed/expected (O/E) ratio, calibration plots, the 5-year Brier score and decision curves. To pass, the model had to meet all of: C-index drop from optimism-corrected development ≤ 0.05; slope 0.8–1.2; Brier score below that of a no-predictor model.
+
+# Results
+
+## Cohorts
+
+```{r}
+t1 <- as.data.frame(o$table1); names(t1) <- c("Characteristic", paste0("Rotterdam (n = ", D$rott["n"], ")"), paste0("GBSG (n = ", D$gbsg["n"], ")"))
+t1[is.na(t1)] <- ""
+knitr::kable(t1, caption = "Baseline characteristics. Median (IQR) or n (%).")
+```
+
+Rotterdam had `r D$rott["events"]` events (`r f(D$rott["pct_censored"],1)`% censored) and GBSG `r D$gbsg["events"]` (`r f(D$gbsg["pct_censored"],1)`% censored). Median follow-up by reverse Kaplan–Meier was `r f(D$rott["fu"],1)` and `r f(D$gbsg["fu"],1)` years. Only `r D$gbsg["at_risk5"]` GBSG patients were still at risk at 5 years. Rotterdam had far more grade 3 tumors (and no grade 1), more tumors over 50 mm and less hormonal therapy. These differences test whether the model transports, and GBSG's short follow-up limits precision at the horizon.
+
+## Kaplan–Meier
+
+![Recurrence-free survival by grade and nodal group (Rotterdam, node-positive).](output/fig_km.png){width=100%}
+
+Median RFS was `r f(o$km$grade$median["Grade=Grade 2","median"],1)` years for grade 2 and `r f(o$km$grade$median["Grade=Grade 3","median"],1)` years for grade 3 (log-rank p `r pv(o$km$grade$p)`). The gradient by nodes was steeper: `r f(o$km$nodes$median[1,"median"],1)`, `r f(o$km$nodes$median[2,"median"],1)` and `r f(o$km$nodes$median[3,"median"],1)` years for 1–3, 4–9 and 10+ nodes (log-rank p `r pv(o$km$nodes$p)`). These comparisons are unadjusted.
+
+## Cox model
+
+```{r}
+terms <- c("meno","size>20-50 mm","size>50 mm","grade3","nodes_l2","pgr_l2","er_l2","hormon")
+lab <- c("Postmenopausal","Size >20–50 vs ≤20 mm","Size >50 vs ≤20 mm","Grade 3 vs 2","Nodes, per doubling","PgR + 1, per doubling","ER + 1, per doubling","Hormonal therapy")
+knitr::kable(data.frame(Predictor = lab,
+  Univariable = sapply(terms, ci, t = o$cox_tables$uni),
+  `Adjusted, 5-year model` = sapply(terms, ci, t = fin), check.names = FALSE, row.names = NULL),
+  caption = "Hazard ratios (95% CI). Univariable: linear terms, full follow-up. Adjusted: final model, censored at 5 years, age as a spline.")
+```
+
+Each estimate below compares patients who are alike on the other predictors, and describes the hazard (the rate of recurrence or death among those still event-free), not a lifetime probability.
+
+- **Nodes:** each doubling of positive nodes goes with a hazard about `r pc(fin$hr[fin$term=="nodes_l2"]-1,0)` higher.
+- **Size and grade:** tumors over 50 mm carry `r f(fin$hr[fin$term=="size>50 mm"])` times, and 20–50 mm tumors `r f(fin$hr[fin$term=="size>20-50 mm"])` times, the hazard of tumors up to 20 mm. Grade 3 carries `r f(fin$hr[fin$term=="grade3"])` times the hazard of grade 2.
+- **Receptors:** higher PgR and ER go with a slightly lower hazard, about `r pc(1-fin$hr[fin$term=="pgr_l2"],0)` and `r pc(1-fin$hr[fin$term=="er_l2"],0)` per doubling.
+- **Age:** the effect is not linear. Compared with age 50, the HR is `r f(dg$age$hr[1])` at age 30 and `r f(dg$age$hr[4])` at age 60.
+- **Menopause:** postmenopausal status goes with a higher hazard at a given age, but this estimate is unstable (see diagnostics).
+- **Hormonal therapy:** treated patients had a lower adjusted hazard. Treatment was not randomized, so this does not show that therapy caused the difference.
+
+![Age effect from the final model, relative to age 50.](output/fig_age_spline.png){width=60%}
+
+## Diagnostics
+
+**Functional form.** Only age departed from linearity (p = `r f(dg$ff["age10"],3)`; nodes p = `r f(dg$ff["nodes_l2"],2)`, PgR `r f(dg$ff["pgr_l2"],2)`, ER `r f(dg$ff["er_l2"],2)`), so only age was given a spline.
+
+![Martingale residuals.](output/fig_martingale.png){width=100%}
+
+**Proportional hazards.** The full follow-up model failed (global p `r pv(dg$zph$initial["GLOBAL","p"])`). Censoring at 5 years reduced the test statistic from `r f(dg$zph$initial["GLOBAL","chisq"],0)` to `r f(dg$zph$final["GLOBAL","chisq"],0)` but PH still failed (p `r pv(dg$zph$final["GLOBAL","p"])`), mainly for PgR, ER and nodes; menopause and size also had p < 0.05. The two tests use models with different age terms and follow-up, so the statistics are only a rough comparison.
+
+![Scaled Schoenfeld residuals, final model.](output/fig_schoenfeld_final.png){width=100%}
+
+```{r}
+tv <- o$cox_timevarying; b <- coef(tv); V <- vcov(tv)
+eff <- function(v) sapply(c(FALSE, TRUE), function(late) {
+  i <- v; if (late) i <- c(v, paste0(v, ":period2-5y"), paste0("period2-5y:", v))
+  i <- intersect(i, names(b)); e <- sum(b[i]); s <- sqrt(sum(V[i, i]))
+  paste0(f(exp(e)), " (", f(exp(e - 1.96*s)), "–", f(exp(e + 1.96*s)), ")") })
+m <- t(sapply(c("nodes_l2","pgr_l2","er_l2"), eff))
+knitr::kable(data.frame(`Per doubling` = c("Nodes","PgR + 1","ER + 1"), `0–2 years` = m[,1], `2–5 years` = m[,2], check.names = FALSE, row.names = NULL),
+  caption = "Time-split model: hazard ratios (95% CI) by period.")
+```
+
+The split model fit better (likelihood ratio p `r pv(dg$tv_lrt_p)`): a single HR hides real change over time. The 5-year Cox model was kept as the prognostic score, so its HRs are best read as averages over the 5 years. As a PH-free summary, grade 3 patients averaged `r f(o$rmst_dca$rmst_grade$RMST.arm1$rmst["Est."])` event-free years out of the first 5, against `r f(o$rmst_dca$rmst_grade$RMST.arm0$rmst["Est."])` for grade 2 (unadjusted difference `r f(o$rmst_dca$rmst_grade$unadjusted.result[1,1])`; 95% CI `r f(o$rmst_dca$rmst_grade$unadjusted.result[1,2])` to `r f(o$rmst_dca$rmst_grade$unadjusted.result[1,3])`).
+
+**Influence.** The largest absolute dfbeta was `r f(dg$dfb_max)`. Removing the 10 most influential patients moved the menopause HR from `r f(dg$coef_shift["meno",1])` to `r f(dg$coef_shift["meno",2])` and hormonal therapy from `r f(dg$coef_shift["hormon",1])` to `r f(dg$coef_shift["hormon",2])`; the development C-index went from `r f(dg$c10[1],3)` to `r f(dg$c10[2],3)`. All patients were retained.
+
+## External validation
+
+```{r}
+cc <- function(z) paste0(f(z$c["est"],3), " (", f(z$c["est"]-1.96*z$c["se"],3), "–", f(z$c["est"]+1.96*z$c["se"],3), ")")
+tri <- function(x) paste0(f(x[1]), " (", f(x[2]), "–", f(x[3]), ")")
+knitr::kable(data.frame(Measure = c("C-index (95% CI)","Calibration slope (95% CI)","O/E ratio (95% CI)","Brier, model","Brier, no predictors"),
+  Rotterdam = c(cc(v$dev), tri(v$dev$slope), tri(v$dev$oe), f(brier(v$dev)["Model"],3), f(brier(v$dev)["Null model"],3)),
+  GBSG = c(cc(v$val), tri(v$val$slope), tri(v$val$oe), f(brier(v$val)["Model"],3), f(brier(v$val)["Null model"],3))),
+  caption = "Performance at 5 years. Rotterdam values are apparent (not optimism-corrected).")
+```
+
+The optimism-corrected Rotterdam C-index was `r f(v$c_corr,3)` and the corrected slope `r f(v$slope_corr)`. **The model met all three pre-specified criteria:** the C-index drop was `r f(v$drop,3)` (95% CI `r f(v$drop_ci[1],3)` to `r f(v$drop_ci[2],3)`, a negative value meaning no loss), the slope was `r f(v$val$slope[1])`, and the Brier score was below the null model's. The slope's confidence interval reaches `r f(v$val$slope[3])`, just beyond the 1.2 limit.
+
+::: {layout-ncol=2}
+![](output/fig_calibration.png)
+
+![](output/fig_calibration_smooth.png)
+:::
+
+*Calibration: observed vs predicted risk by risk quarter (left) and smoothed curve for GBSG (right).*
+
+In GBSG's second risk quarter, observed risk (`r pc(v$cal$est[6],0)`) exceeded predicted (`r pc(v$cal$pred[6],0)`). The highest quarter had only `r v$cal$at_risk5[8]` patients at risk at 5 years.
+
+![Decision curves at 5 years, GBSG.](output/fig_dca.png){width=80%}
+
+```{r}
+dc <- as.data.frame(o$rmst_dca$dca$dca); nb <- function(v, t) dc$net_benefit[dc$variable == v & abs(dc$threshold - t) < 1e-8]
+```
+
+From a 30% threshold upward, the model had higher net benefit than treating everyone or no one (at 50%: `r f(nb("pred_risk5",0.5),3)` vs `r f(nb("all",0.5),3)` for treat all). At 15–25% it offered essentially no advantage over treating everyone. No specific intervention or threshold was defined, so this does not establish clinical usefulness.
+
+## Sensitivity analyses and competing risks
+
+```{r}
+s <- o$sensitivity
+knitr::kable(data.frame(Analysis = s$Analysis, n = s$n, `C dev` = f(s$c_dev,3), `C GBSG` = f(s$c_val,3),
+  Slope = paste0(f(s$slope), " (", f(s$slope_lo), "–", f(s$slope_hi), ")"), `O/E` = f(s$oe), Brier = f(s$brier,3), check.names = FALSE),
+  caption = "Sensitivity analyses.")
+```
+
+Discrimination, calibration and Brier score were similar in every analysis, and each met the point-estimate criteria. Using full follow-up gave the highest slope (`r f(s$slope[3])`).
+
+```{r}
+cmp <- o$competing; ck <- cmp$cuminc; rec <- ck$estimate[ck$outcome == "recurrence"]
+```
+
+With death without recurrence as a competing event (full follow-up), cumulative incidence of recurrence was `r pc(rec[1])` at 5 years and `r pc(rec[2])` at 10. Treating deaths as censoring gives `r pc(cmp$naive10)` at 10 years, which overstates it. The cause-specific model describes the rate of recurrence among those alive and recurrence-free; Fine–Gray describes how predictors relate to cumulative incidence. They differed most for age (cause-specific HR `r ci(cmp$cs_rec,"age10")`, subdistribution HR `r ci(cmp$fg,"age10")` per 10 years), as expected since older patients more often die first (cause-specific HR for death `r ci(cmp$cs_dth,"age10")`).
+
+# Discussion
+
+A model built from routinely recorded features discriminated moderately (C about 0.69) and was reasonably calibrated in an independent trial population, despite clear differences in case mix. "Passed" means it met the criteria set for this project, not that it is ready for patient counseling: discrimination is moderate, PH is violated, and the evidence concerns 5-year risk in patients treated decades ago.
+
+**Deviations and qualifications.**
+
+- RMST was compared by grade only, unadjusted, in Rotterdam.
+- The time-split model let only nodes, PgR and ER vary, although menopause and size also showed evidence of non-proportionality.
+- Neither the time-split model nor the competing-risks models were externally validated.
+
+# Limitations
+
+Patients were treated in 1978–1993, without modern systemic therapy, HER2 status or genomic assays. Hormonal therapy was not randomized in Rotterdam (confounding by indication). Rotterdam has no grade 1 tumors. GBSG has short follow-up, and only complete cases are distributed. Trial participants may not represent routine practice.
+
+# Reflection
+
+1. **Why not logistic regression on recurrence within 5 years?** Patients censored before 5 years have an unknown answer. Dropping them or calling them event-free biases the result, and timing is lost.
+2. **If censored times were treated as events?** Risk would be overestimated, especially where follow-up is short.
+3. **What is a PH violation?** The predictor's effect on the hazard changes over time, so one HR does not describe it.
+4. **C-index 0.78 but slope 0.6?** Patients are ranked well but predictions are too extreme. Do not counsel with it until it is recalibrated and revalidated.
+5. **Why fix success criteria first?** Otherwise they can be chosen to fit the results.
+6. **To claim hormonal therapy causes better outcomes?** Ideally a randomized comparison; otherwise a clearly defined causal question with defensible assumptions, including no important unmeasured confounding.
